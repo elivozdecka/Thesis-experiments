@@ -70,11 +70,34 @@ To reproduce the experimental setup:
 3. Apply the patch from `patches/spamo-reproduction.patch`.
 4. Copy the relevant configuration files and scripts into the original repository.
 5. Prepare the PHOENIX14T dataset and the required pre-extracted features.
-6. Configure the dataset and model cache paths for the local environment.
+6. Configure the dataset, feature, and model cache paths for the local environment.
 7. Run the experiments using the provided configurations and scripts.
 
 The original repository's installation instructions and dataset preparation procedures should be followed.
 
+### Environment Variables
+
+The configuration files use OmegaConf environment variable interpolation to allow paths to be adapted to different environments.
+
+The following variables can be set before running the experiments:
+
+| Variable | Purpose | Default path |
+|---|---|---|
+| `SPAMO_CACHE_DIR` | Hugging Face model cache | `./.cache/huggingface` |
+| `SPAMO_SPATIAL_FEATURES` | Spatial feature directory | `./features/spa_feat_p14t` |
+| `SPAMO_SPATIOTEMPORAL_FEATURES` | Spatiotemporal feature directory | `./features/mo_feat_p14t` |
+
+If these variables are not set, the default relative paths are used. Make sure that the paths point to the corresponding directories in your local environment.
+
+For example, on a Linux system, the variables can be set as follows:
+
+```bash
+export SPAMO_CACHE_DIR=/path/to/huggingface-cache
+export SPAMO_SPATIAL_FEATURES=/path/to/spa_feat_p14t
+export SPAMO_SPATIOTEMPORAL_FEATURES=/path/to/mo_feat_p14t
+```
+
+These variables affect only the paths used by the configurations; they do not include or provide the dataset, pre-extracted features, or pretrained model weights.
 ## Data and Model Checkpoints
 
 The dataset, pre-extracted features, pretrained model weights, training checkpoints, and training logs are not included in this repository. They must be obtained or generated separately according to the original SpaMo project instructions.
