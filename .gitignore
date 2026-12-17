@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Datasets and features
+data/
+dataset/Phoenix14T/
+preprocess/Phoenix14T/
+features/
+
+# Model checkpoints and weights
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.safetensors
+
+# Caches
+.cache/
+huggingface-cache/
+wandb/
+
+# Logs
+logs/
+*.log
+
+# Experiment outputs
+experiment_results/phoenix14t_reproduction_500/
+experiment_results/low_resource_runs/
+
+# System files
+.DS_Store
+Thumbs.db
