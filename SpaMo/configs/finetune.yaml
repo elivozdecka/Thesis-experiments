@@ -5,7 +5,7 @@ model:
     lr: 6.0e-4
     monitor: val/bleu4
     model_name: google/flan-t5-xl
-    cache_dir: /data/eliska/SpaMo/huggingface-cache
+    cache_dir: ${oc.env:SPAMO_CACHE_DIR,./.cache/huggingface}
     inter_hidden: 768
     input_size: 2048
     beam_size: 5
@@ -51,8 +51,8 @@ data:
       params:
         anno_root: ./preprocess/Phoenix14T
         vid_root: ./dataset/Phoenix14T
-        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
-        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
+        feat_root: ${oc.env:SPAMO_SPATIAL_FEATURES,./features/spa_feat_p14t}
+        mae_feat_root: ${oc.env:SPAMO_SPATIOTEMPORAL_FEATURES,./features/mo_feat_p14t}
         mode: train
         spatial: true
         spatiotemporal: true
@@ -64,8 +64,8 @@ data:
       params:
         anno_root: ./preprocess/Phoenix14T
         vid_root: ./dataset/Phoenix14T
-        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
-        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
+        feat_root: ${oc.env:SPAMO_SPATIAL_FEATURES,./features/spa_feat_p14t}
+        mae_feat_root: ${oc.env:SPAMO_SPATIOTEMPORAL_FEATURES,./features/mo_feat_p14t}
         mode: dev
         spatial: true
         spatiotemporal: true
@@ -77,8 +77,8 @@ data:
       params:
         anno_root: ./preprocess/Phoenix14T
         vid_root: ./dataset/Phoenix14T
-        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
-        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
+        feat_root: ${oc.env:SPAMO_SPATIAL_FEATURES,./features/spa_feat_p14t}
+        mae_feat_root: ${oc.env:SPAMO_SPATIOTEMPORAL_FEATURES,./features/mo_feat_p14t}
         mode: test
         spatial: true
         spatiotemporal: true
