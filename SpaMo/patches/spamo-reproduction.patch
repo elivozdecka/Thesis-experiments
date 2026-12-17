@@ -1,0 +1,366 @@
+diff --git a/configs/finetune.yaml b/configs/finetune.yaml
+index e99c726..0a45378 100644
+--- a/configs/finetune.yaml
++++ b/configs/finetune.yaml
+@@ -5,7 +5,7 @@ model:
+     lr: 6.0e-4
+     monitor: val/bleu4
+     model_name: google/flan-t5-xl
+-    cache_dir: /data3/models
++    cache_dir: /data/eliska/SpaMo/huggingface-cache
+     inter_hidden: 768
+     input_size: 2048
+     beam_size: 5
+@@ -32,10 +32,10 @@ lightning:
+       params:
+         logging_interval: step
+   trainer:
+-    accumulate_grad_batches: 2
++    accumulate_grad_batches: 8
+     accelerator: gpu
+     devices: 1
+-    max_epochs: 500
++    max_epochs: 40
+     gradient_clip_val: 1.0
+     check_val_every_n_epoch: 2
+     precision: bf16
+@@ -43,7 +43,7 @@ lightning:
+ data:
+   target: dataset.datamodule.DataModuleFromConfig
+   params:
+-    batch_size: 8
++    batch_size: 2
+     num_workers: 4
+   
+     train:
+@@ -51,36 +51,36 @@ data:
+       params:
+         anno_root: ./preprocess/Phoenix14T
+         vid_root: ./dataset/Phoenix14T
+-        feat_root: /data2/sl_datasets/vit_feat_Phoenix14T
+-        mae_feat_root: /data2/sl_datasets/mae_feat_Phoenix14T
++        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
++        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
+         mode: train
+         spatial: true
+         spatiotemporal: true
+-        spatial_postfix: _s2wrapping
+-        spatiotemporal_postfix: _overlap-8-pretrained
++        spatial_postfix: ""
++        spatiotemporal_postfix: ""
+         
+     validation:
+       target: dataset.p14t.Phoenix14T
+       params:
+         anno_root: ./preprocess/Phoenix14T
+         vid_root: ./dataset/Phoenix14T
+-        feat_root: /data2/sl_datasets/vit_feat_Phoenix14T
+-        mae_feat_root: /data2/sl_datasets/mae_feat_Phoenix14T
+-        mode: test
++        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
++        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
++        mode: dev
+         spatial: true
+         spatiotemporal: true
+-        spatial_postfix: _s2wrapping
+-        spatiotemporal_postfix: _overlap-8-pretrained
++        spatial_postfix: ""
++        spatiotemporal_postfix: ""
+     
+     test:
+       target: dataset.p14t.Phoenix14T
+       params:
+         anno_root: ./preprocess/Phoenix14T
+         vid_root: ./dataset/Phoenix14T
+-        feat_root: /data2/sl_datasets/vit_feat_Phoenix14T
+-        mae_feat_root: /data2/sl_datasets/mae_feat_Phoenix14T
++        feat_root: /data/eliska/SpaMo-data/spa_feat_p14t
++        mae_feat_root: /data/eliska/SpaMo-data/mo_feat_p14t
+         mode: test
+         spatial: true
+         spatiotemporal: true
+-        spatial_postfix: _s2wrapping
+-        spatiotemporal_postfix: _overlap-8-pretrained
++        spatial_postfix: ""
++        spatiotemporal_postfix: ""
+diff --git a/dataset/p14t.py b/dataset/p14t.py
+index e6066ee..df4f545 100644
+--- a/dataset/p14t.py
++++ b/dataset/p14t.py
+@@ -24,7 +24,8 @@ class Phoenix14T(torch.utils.data.Dataset):
+         spatial: bool = False,
+         spatiotemporal: bool = False,
+         spatial_postfix: str = '',
+-        spatiotemporal_postfix: Union[str, List[str]] = ''
++        spatiotemporal_postfix: Union[str, List[str]] = '',
++        manifest_path: Optional[str] = None
+     ):
+         """
+         Initialize the Phoenix14T dataset.
+@@ -63,6 +64,54 @@ class Phoenix14T(torch.utils.data.Dataset):
+             raise FileNotFoundError(f"Annotation file not found: {anno_path}")
+         
+         self.data = np.load(anno_path, allow_pickle=True).item()
++
++        # Optional training subset manifest
++        self.indices = None
++
++        if manifest_path is not None:
++            manifest_file = Path(manifest_path)
++
++            if not manifest_file.exists():
++                raise FileNotFoundError(
++                    f"Manifest file not found: {manifest_file}"
++                )
++
++            with manifest_file.open("r", encoding="utf-8") as f:
++                manifest_ids = [
++                    line.strip() for line in f if line.strip()
++                ]
++
++            if not manifest_ids:
++                raise ValueError("Manifest is empty.")
++
++            id_to_index = {
++                self.data[i]['fileid']: i
++                for i in range(len(self.data) - 1)
++            }
++
++            missing_ids = [
++                file_id for file_id in manifest_ids
++                if file_id not in id_to_index
++            ]
++
++            if missing_ids:
++                raise ValueError(
++                    f"{len(missing_ids)} manifest IDs were not found "
++                    f"in the {self.mode} annotations. "
++                    f"Examples: {missing_ids[:5]}"
++                )
++
++            if len(manifest_ids) != len(set(manifest_ids)):
++                raise ValueError("Manifest contains duplicate file IDs.")
++
++            self.indices = [
++                id_to_index[file_id] for file_id in manifest_ids
++            ]
++
++            print(
++                f"Loaded {len(self.indices)} samples from "
++                f"manifest: {manifest_file}"
++            )
+         
+         # Set up directory paths
+         self.spatial_dir = self.feat_root / self.mode
+@@ -136,6 +185,9 @@ class Phoenix14T(torch.utils.data.Dataset):
+         Returns:
+             Dictionary containing all features and metadata for the item
+         """
++        if self.indices is not None:
++            index = self.indices[index]
++
+         data = self.data[index]
+         file_id = data['fileid']
+         pixel_value = None
+@@ -200,6 +252,9 @@ class Phoenix14T(torch.utils.data.Dataset):
+ 
+     def __len__(self) -> int:
+         """Get the number of items in the dataset."""
++        if self.indices is not None:
++            return len(self.indices)
++
+         return len(self.data) - 1
+ 
+     @staticmethod
+diff --git a/main.py b/main.py
+index 0aca294..e1405ec 100644
+--- a/main.py
++++ b/main.py
+@@ -82,7 +82,7 @@ def get_parser() -> argparse.ArgumentParser:
+         help='Resume training from checkpoint directory'
+     )
+     parser.add_argument(
+-        '--no_test', type=bool, default=True,
++        '--no_test', type=str2bool, default=True,
+         help='Skip test phase after training'
+     )
+     parser.add_argument(
+@@ -181,7 +181,8 @@ def configure_callbacks(
+             filename="epoch={epoch:05}-step={step:07}-bleu4={val/bleu4:.2f}", 
+             monitor=model.monitor, 
+             auto_insert_metric_name=False, 
+-            save_top_k=1, 
++            save_top_k=1,
++            save_last=True, 
+             mode="max"
+         ))
+         callbacks.append(EarlyStopping(
+@@ -232,6 +233,7 @@ def configure_logger(logger_type: str, logdir: str, nowname: str) -> Dict:
+                 "name": nowname,
+                 "save_dir": logdir,
+                 "id": nowname,
++                "resume": "allow",
+             }
+         },
+         "testtube": {
+@@ -327,7 +329,7 @@ def main():
+                 trainer.fit(model, data)
+             
+             if not opt.no_test:
+-                trainer.test(model, data)
++                trainer.test(model, data, ckpt_path="best")
+     elif opt.test:
+         trainer.test(model, data, ckpt_path=ckpt)
+ 
+diff --git a/spamo/t5_slt.py b/spamo/t5_slt.py
+index 5a72c21..76688a3 100644
+--- a/spamo/t5_slt.py
++++ b/spamo/t5_slt.py
+@@ -18,7 +18,7 @@ from spamo.mm_projector import build_vision_projector
+ from utils.evaluate import evaluate_results
+ from spamo.clip_loss import clip_loss
+ from spamo.asb import AbstractSLT
+-from transformers import get_cosine_schedule_with_warmup
++from spamo.lr_scheduler import LambdaWarmUpCosineScheduler
+ 
+ 
+ os.environ["TOKENIZERS_PARALLELISM"] = "false"
+@@ -373,7 +373,10 @@ class FlanT5SLT(AbstractSLT):
+                         glor_values.append(sample['glor_value'])
+                         glor_lengths.append(len(sample['glor_value']))
+         
+-        ex_lang_translations = derangement(ex_lang_translations)
++        if len(ex_lang_translations) > 1:
++            ex_lang_translations = derangement(ex_lang_translations)
++        elif len(ex_lang_translations) == 1:
++            ex_lang_translations = [""]
+         
+         # Return structured dictionary
+         return {
+@@ -603,43 +606,40 @@ class FlanT5SLT(AbstractSLT):
+ 
+     def configure_optimizers(self):
+         optimizer = torch.optim.AdamW(
+-            self.parameters(), 
+-            lr=self.lr, 
+-            eps=1e-8, 
+-            weight_decay=0.01, 
++            self.parameters(),
++            lr=self.lr,
++            eps=1e-8,
++            weight_decay=0.01,
+             betas=(0.9, 0.98)
+         )
+-        
+-        # Calculate total steps based on PyTorch Lightning trainer settings
+-        if hasattr(self.trainer, 'estimated_stepping_batches'):
+-            total_steps = self.trainer.estimated_stepping_batches
+-        else:
+-            # Fallback calculation if the attribute doesn't exist
+-            max_epochs = self.trainer.max_epochs
+-            train_dataloader = self.trainer.train_dataloader
+-            if hasattr(train_dataloader, 'dataloader'):
+-                train_dataloader = train_dataloader.dataloader
+-            
+-            batches_per_epoch = len(train_dataloader)
+-            total_steps = batches_per_epoch * max_epochs
+-            
+-            # Account for gradient accumulation if used
+-            if hasattr(self.trainer, 'accumulate_grad_batches'):
+-                total_steps = total_steps // self.trainer.accumulate_grad_batches
+-        
+-        warmup_steps = int(total_steps * 0.1)
+ 
+-        scheduler = get_cosine_schedule_with_warmup(
+-            optimizer=optimizer,
+-            num_warmup_steps=warmup_steps,
+-            num_training_steps=total_steps,
++        total_steps = self.trainer.estimated_stepping_batches
++        warmup_steps = max(1, int(total_steps * 0.1))
++
++        scheduler = LambdaWarmUpCosineScheduler(
++            warm_up_steps=warmup_steps,
++            lr_min=0.5,
++            lr_max=1.0,
++            lr_start=0.0,
++            max_decay_steps=total_steps
++        )
++
++        print(
++            f"Paper-based cosine scheduler: "
++            f"total_steps={total_steps}, "
++            f"warmup_steps={warmup_steps}, "
++            f"peak_lr={self.lr}, "
++            f"min_lr={self.lr * 0.5}"
+         )
+ 
+         return {
+             "optimizer": optimizer,
+             "lr_scheduler": {
+-                "scheduler": scheduler,
++                "scheduler": torch.optim.lr_scheduler.LambdaLR(
++                    optimizer,
++                    lr_lambda=scheduler.schedule
++                ),
+                 "interval": "step",
+                 "frequency": 1,
+             },
+-        }
+\ No newline at end of file
++        }
+diff --git a/utils/evaluate.py b/utils/evaluate.py
+index 4db4c76..c8d642a 100644
+--- a/utils/evaluate.py
++++ b/utils/evaluate.py
+@@ -25,6 +25,7 @@ def evaluate_results(predictions, references, split="train", device='cpu', token
+             score = BLEU(max_ngram_order=i, tokenize=tokenizer).corpus_score(predictions, [references]).score
+             log_dicts[f"{split}/bleu" + str(i)] = score
+ 
++    if split in ('val', 'test'):
+         # Calculate ROUGE-L score
+         scorer = rouge_scorer.RougeScorer(['rougeL'], use_stemmer=True)
+         rouge_scores = [scorer.score(ref, pred)['rougeL'] for ref, pred in zip(references, predictions)]
+@@ -33,9 +34,9 @@ def evaluate_results(predictions, references, split="train", device='cpu', token
+         avg_precision = sum(score.precision for score in rouge_scores) / len(rouge_scores)
+         avg_recall = sum(score.recall for score in rouge_scores) / len(rouge_scores)
+         avg_f1 = sum(score.fmeasure for score in rouge_scores) / len(rouge_scores)
+-
++    
+         log_dicts[f"{split}/rougeL_precision"] = avg_precision
+         log_dicts[f"{split}/rougeL_recall"] = avg_recall
+         log_dicts[f"{split}/rougeL_f1"] = avg_f1
+-
+-    return log_dicts
+\ No newline at end of file
++    
++    return log_dicts
+diff --git a/utils/helpers.py b/utils/helpers.py
+index b89e233..5f0a79d 100644
+--- a/utils/helpers.py
++++ b/utils/helpers.py
+@@ -5,15 +5,11 @@ import os
+ import glob
+ 
+ 
++
+ def derangement(lst):
+     assert len(lst) > 1, "List must have at least two elements."
+-    
+-    while True:
+-        shuffled = lst[:]
+-        random.shuffle(shuffled)
+-        if all(original != shuffled[i] for i, original in enumerate(lst)):
+-            return shuffled
+-
++    shift = random.randint(1, len(lst) - 1)
++    return lst[shift:] + lst[:shift]
+ 
+ def normalize(x):
+     return x / x.norm(dim=-1, keepdim=True)
+@@ -135,4 +131,4 @@ def sliding_window_for_list(data_list, window_size, overlap_size):
+     """
+     step_size = window_size - overlap_size
+     windows = [data_list[i:i + window_size] for i in range(0, len(data_list), step_size) if i + window_size <= len(data_list)]
+-    return windows
+\ No newline at end of file
++    return windows

@@ -1,0 +1,988 @@
+diff --git a/main/data.py b/main/data.py
+index 2a0ffd1..2068ddb 100644
+--- a/main/data.py
++++ b/main/data.py
+@@ -1,16 +1,16 @@
+ # coding: utf-8
+-"""
+-Data module
+-"""
++"""PyTorch-native data loading and batching for SignThought."""
++
++import logging
+ import os
+-import sys
+ import random
++import sys
++from types import SimpleNamespace
+ 
+ import torch
+-from torchtext import data
+-from torchtext.data import Dataset, Iterator
+-import socket
+-from main.dataset import SignTranslationDataset, feature_cache_device
++from torch.nn.utils.rnn import pad_sequence
++
++from main.dataset import SignTranslationDataset
+ from main.vocabulary import (
+     build_vocab,
+     Vocabulary,
+@@ -21,99 +21,44 @@ from main.vocabulary import (
+ )
+ 
+ 
+-def load_data(data_cfg: dict) -> (Dataset, Dataset, Dataset, Vocabulary):
+-    """
+-    Load train, dev and optionally test data as specified in configuration.
+-    Vocabularies are created from the training set with a limit of `voc_limit`
+-    tokens and a minimum token frequency of `voc_min_freq`
+-    (specified in the configuration dictionary).
+-
+-    The training data is filtered to include sentences up to `max_sent_length`
+-    on source and target side.
++def load_data(data_cfg: dict):
++    """Load the training, development and test datasets."""
+ 
+-    If you set ``random_train_subset``, a random selection of this size is used
+-    from the training set instead of the full training set.
+-
+-    If you set ``random_dev_subset``, a random selection of this size is used
+-    from the dev development instead of the full development set.
+-
+-    :param data_cfg: configuration dictionary for data
+-        ("data" part of configuration file)
+-    :return:
+-        - train_data: training dataset
+-        - dev_data: development dataset
+-        - test_data: test dataset if given, otherwise None
+-        - txt_vocab: spoken text vocabulary extracted from training data
+-    """
+-
+-    data_path = data_cfg.get("data_path", "./data")
++    data_path = os.environ.get(
++        "SIGNTHOUGHT_DATA_DIR",
++        data_cfg.get("data_path", "./data"),
++    )
+ 
+-    if isinstance(data_cfg["train"], list):
+-        train_paths = [os.path.join(data_path, x) for x in data_cfg["train"]]
+-        dev_paths = [os.path.join(data_path, x) for x in data_cfg["dev"]]
+-        test_paths = [os.path.join(data_path, x) for x in data_cfg["test"]]
+-        pad_feature_size = sum(data_cfg["feature_size"])
++    def resolve_paths(split):
++        paths = data_cfg[split]
++        if isinstance(paths, list):
++            return [os.path.join(data_path, p) for p in paths]
++        return os.path.join(data_path, paths)
+ 
+-    else:
+-        train_paths = os.path.join(data_path, data_cfg["train"])
+-        dev_paths = os.path.join(data_path, data_cfg["dev"])
+-        test_paths = os.path.join(data_path, data_cfg["test"])
+-        pad_feature_size = data_cfg["feature_size"]
++    train_paths = resolve_paths("train")
++    dev_paths = resolve_paths("dev")
++    test_paths = resolve_paths("test")
+ 
+     level = data_cfg["level"]
+     txt_lowercase = data_cfg["txt_lowercase"]
+     max_sent_length = data_cfg["max_sent_length"]
+ 
+-    def tokenize_text(text):
+-        if level == "char":
+-            return list(text)
+-        else:
+-            return text.split()
+-
+-    def tokenize_features(features):
+-        ft_list = torch.split(features, 1, dim=0)
+-        return [ft.squeeze() for ft in ft_list]
+-
+-    def stack_features(features, something):
+-        return torch.stack([torch.stack(ft, dim=0) for ft in features], dim=0)
+-
+-    sequence_field = data.RawField()
+-    signer_field = data.RawField()
+-
+-    sgn_field = data.Field(
+-        use_vocab=False,
+-        init_token=None,
+-        dtype=torch.float32,
+-        preprocessing=tokenize_features,
+-        tokenize=lambda features: features,
+-        batch_first=True,
+-        include_lengths=True,
+-        postprocessing=stack_features,
+-        pad_token=torch.zeros((pad_feature_size,), device=feature_cache_device()),
+-    )
+-
+-    txt_field = data.Field(
+-        init_token=BOS_TOKEN,
+-        eos_token=EOS_TOKEN,
+-        pad_token=PAD_TOKEN,
+-        tokenize=tokenize_text,
+-        unk_token=UNK_TOKEN,
+-        batch_first=True,
+-        lower=txt_lowercase,
+-        include_lengths=True,
+-    )
+-
+     train_data = SignTranslationDataset(
+         path=train_paths,
+-        fields=(sequence_field, signer_field, sgn_field, txt_field),
+-        filter_pred=lambda x: len(vars(x)["sgn"]) <= max_sent_length
+-        and len(vars(x)["txt"]) <= max_sent_length,
++        level=level,
++        txt_lowercase=txt_lowercase,
++        filter_pred=lambda x: (
++            len(x.sgn) <= max_sent_length
++            and len(x.txt) <= max_sent_length
++        ),
+     )
+ 
+     txt_max_size = data_cfg.get("txt_voc_limit", sys.maxsize)
+     txt_min_freq = data_cfg.get("txt_voc_min_freq", 1)
+     txt_vocab_file = data_cfg.get("txt_vocab", None)
+ 
++    # Preserve the original behavior: build the vocabulary from the
++    # complete filtered training set, before applying a training subset.
+     txt_vocab = build_vocab(
+         field="txt",
+         min_freq=txt_min_freq,
+@@ -122,100 +67,262 @@ def load_data(data_cfg: dict) -> (Dataset, Dataset, Dataset, Vocabulary):
+         vocab_file=txt_vocab_file,
+     )
+ 
++    # Optional manifest-based training subset.
++    # The vocabulary above is built from the full filtered training set.
++    train_manifest = data_cfg.get("train_manifest")
++
++    if train_manifest:
++        random_train_subset = data_cfg.get("random_train_subset", -1)
++
++        if random_train_subset > -1:
++            raise ValueError(
++                "Configure either train_manifest or random_train_subset, "
++                "not both."
++            )
++
++        manifest_path = os.path.abspath(os.path.expanduser(train_manifest))
++
++        if not os.path.isfile(manifest_path):
++            raise FileNotFoundError(
++                f"Training manifest not found: {manifest_path}"
++            )
++
++        with open(manifest_path, "r", encoding="utf-8") as manifest_file:
++            manifest_ids = [
++                line.strip()
++                for line in manifest_file
++                if line.strip() and not line.lstrip().startswith("#")
++            ]
++
++        if len(manifest_ids) != len(set(manifest_ids)):
++            raise ValueError(
++                f"Duplicate sequence IDs found in manifest: {manifest_path}"
++            )
++
++        dataset_ids = train_data.sequence
++
++        if len(dataset_ids) != len(set(dataset_ids)):
++            raise ValueError(
++                "Duplicate sequence IDs found in the filtered training dataset."
++            )
++
++        manifest_id_set = set(manifest_ids)
++        unknown_ids = manifest_id_set - set(dataset_ids)
++
++        if unknown_ids:
++            raise ValueError(
++                f"Manifest contains {len(unknown_ids)} unknown sequence IDs. "
++                f"Examples: {sorted(unknown_ids)[:10]}"
++            )
++
++        selected_examples = [
++            example
++            for example in train_data
++            if example.sequence in manifest_id_set
++        ]
++
++        if len(selected_examples) != len(manifest_ids):
++            raise ValueError(
++                "Selected training-example count does not match manifest count."
++            )
++
++        train_data = SignTranslationDataset._from_examples(selected_examples)
++
++        logging.info(
++            "Loaded training manifest %s: %d examples",
++            manifest_path,
++            len(train_data),
++        )
++
+     random_train_subset = data_cfg.get("random_train_subset", -1)
+     if random_train_subset > -1:
+-        # select this many training examples randomly and discard the rest
+-        keep_ratio = random_train_subset / len(train_data)
+-        keep, _ = train_data.split(
+-            split_ratio=[keep_ratio, 1 - keep_ratio], random_state=random.getstate()
++        if random_train_subset > len(train_data):
++            raise ValueError(
++                f"random_train_subset={random_train_subset} exceeds "
++                f"the available training examples ({len(train_data)})"
++            )
++        keep_ratio = random_train_subset / len(train_data) if len(train_data) else 0
++        train_data, _ = train_data.split(
++            split_ratio=[keep_ratio, 1 - keep_ratio],
++            random_state=random.getstate(),
+         )
+-        train_data = keep
+ 
+     dev_data = SignTranslationDataset(
+         path=dev_paths,
+-        fields=(sequence_field, signer_field, sgn_field, txt_field),
++        level=level,
++        txt_lowercase=txt_lowercase,
+     )
++
+     random_dev_subset = data_cfg.get("random_dev_subset", -1)
+     if random_dev_subset > -1:
+-        # select this many development examples randomly and discard the rest
+-        keep_ratio = random_dev_subset / len(dev_data)
+-        keep, _ = dev_data.split(
+-            split_ratio=[keep_ratio, 1 - keep_ratio], random_state=random.getstate()
++        if random_dev_subset > len(dev_data):
++            raise ValueError(
++                f"random_dev_subset={random_dev_subset} exceeds "
++                f"the available development examples ({len(dev_data)})"
++            )
++        keep_ratio = random_dev_subset / len(dev_data) if len(dev_data) else 0
++        dev_data, _ = dev_data.split(
++            split_ratio=[keep_ratio, 1 - keep_ratio],
++            random_state=random.getstate(),
+         )
+-        dev_data = keep
+ 
+-    # check if target exists
+     test_data = SignTranslationDataset(
+         path=test_paths,
+-        fields=(sequence_field, signer_field, sgn_field, txt_field),
++        level=level,
++        txt_lowercase=txt_lowercase,
+     )
+ 
+-    txt_field.vocab = txt_vocab
+     return train_data, dev_data, test_data, txt_vocab
+ 
+ 
+-# TODO (Cihan): I don't like this use of globals.
+-#  Need to find a more elegant solution for this it at some point.
+-# pylint: disable=global-at-module-level
+-global max_sgn_in_batch, max_txt_in_batch
++def _collate_examples(examples, vocab):
++    """Convert examples into the tuple-based format expected by Batch."""
++
++    if not examples:
++        raise ValueError("Cannot collate an empty batch")
+ 
++    sign_sequences = [
++        torch.stack(example.sgn, dim=0).to(dtype=torch.float32)
++        for example in examples
++    ]
++    sign_lengths = torch.tensor(
++        [sequence.size(0) for sequence in sign_sequences],
++        dtype=torch.long,
++    )
++    signs = pad_sequence(
++        sign_sequences,
++        batch_first=True,
++        padding_value=0.0,
++    )
+ 
+-# pylint: disable=unused-argument,global-variable-undefined
+-def token_batch_size_fn(new, count, sofar):
+-    """Compute batch size based on number of tokens (+padding)"""
+-    global max_sgn_in_batch, max_txt_in_batch
+-    if count == 1:
+-        max_sgn_in_batch = 0
+-        max_txt_in_batch = 0
+-    max_sgn_in_batch = max(max_sgn_in_batch, len(new.sgn))
+-    max_txt_in_batch = max(max_txt_in_batch, len(new.txt) + 2)
+-    sgn_elements = count * max_sgn_in_batch
+-    txt_elements = count * max_txt_in_batch
+-    return max(sgn_elements, txt_elements)
++    pad_id = vocab.stoi[PAD_TOKEN]
++    bos_id = vocab.stoi[BOS_TOKEN]
++    eos_id = vocab.stoi[EOS_TOKEN]
++
++    text_sequences = [
++        torch.tensor(
++            [bos_id] + [vocab.stoi[token] for token in example.txt] + [eos_id],
++            dtype=torch.long,
++        )
++        for example in examples
++    ]
++    text_lengths = torch.tensor(
++        [sequence.numel() for sequence in text_sequences],
++        dtype=torch.long,
++    )
++    texts = pad_sequence(
++        text_sequences,
++        batch_first=True,
++        padding_value=pad_id,
++    )
++
++    return SimpleNamespace(
++        sequence=[example.sequence for example in examples],
++        signer=[getattr(example, "signer", None) for example in examples],
++        sgn=(signs, sign_lengths),
++        txt=(texts, text_lengths),
++    )
++
++
++class SignDataIterator:
++    """Re-iterable mini-batch iterator compatible with the training loop."""
++
++    def __init__(
++        self,
++        dataset,
++        batch_size,
++        batch_type="sentence",
++        train=False,
++        shuffle=False,
++        vocab=None,
++    ):
++        if batch_size < 1:
++            raise ValueError("batch_size must be at least 1")
++        if batch_type not in ("sentence", "token"):
++            raise ValueError(
++                f"Unsupported batch_type={batch_type!r}; "
++                "expected 'sentence' or 'token'"
++            )
++
++        self.dataset = dataset
++        self.batch_size = batch_size
++        self.batch_type = batch_type
++        self.train = train
++        self.shuffle = shuffle
++        self.vocab = vocab
++
++        if self.vocab is None:
++            raise ValueError("A text vocabulary is required for batching")
++
++    def __iter__(self):
++        indices = list(range(len(self.dataset)))
++
++        if self.shuffle:
++            random.shuffle(indices)
++
++        batches = []
++        current = []
++        max_sign_length = 0
++        max_text_length = 0
++
++        for index in indices:
++            example = self.dataset[index]
++
++            if self.batch_type == "sentence":
++                current.append(index)
++                if len(current) == self.batch_size:
++                    batches.append(current)
++                    current = []
++                continue
++
++            # Token-based batching: estimate padded source/target elements.
++            sign_length = len(example.sgn)
++            text_length = len(example.txt) + 2
++            candidate_count = len(current) + 1
++            candidate_sign_max = max(max_sign_length, sign_length)
++            candidate_text_max = max(max_text_length, text_length)
++            candidate_cost = candidate_count * max(
++                candidate_sign_max, candidate_text_max
++            )
++
++            if current and candidate_cost > self.batch_size:
++                batches.append(current)
++                current = []
++                max_sign_length = 0
++                max_text_length = 0
++
++            current.append(index)
++            max_sign_length = max(max_sign_length, sign_length)
++            max_text_length = max(max_text_length, text_length)
++
++        if current:
++            batches.append(current)
++
++        for batch_indices in batches:
++            examples = [self.dataset[i] for i in batch_indices]
++
++            # Match the original training iterator's within-batch sorting.
++            if self.train:
++                examples.sort(key=lambda example: len(example.sgn), reverse=True)
++
++            yield _collate_examples(examples, self.vocab)
+ 
+ 
+ def make_data_iter(
+-    dataset: Dataset,
++    dataset,
+     batch_size: int,
+     batch_type: str = "sentence",
+     train: bool = False,
+     shuffle: bool = False,
+-) -> Iterator:
+-    """
+-    Returns a torchtext iterator for a torchtext dataset.
+-
+-    :param dataset: torchtext dataset containing sgn and optionally txt
+-    :param batch_size: size of the batches the iterator prepares
+-    :param batch_type: measure batch size by sentence count or by token count
+-    :param train: whether it's training time, when True, returns a BucketIterator
+-    :param shuffle: whether to shuffle the data before each epoch
+-        (for train/dev)
+-    :return: torchtext iterator
+-    """
+-    batch_size_fn = token_batch_size_fn if batch_type == "token" else None
+-
+-    if train:
+-        # optionally shuffle and sort during training
+-        data_iter = data.BucketIterator(
+-            repeat=False,
+-            sort=False,
+-            dataset=dataset,
+-            batch_size=batch_size,
+-            batch_size_fn=batch_size_fn,
+-            train=True,
+-            sort_within_batch=True,
+-            sort_key=lambda x: len(x.sgn),
+-            shuffle=shuffle,
+-        )
+-    else:
+-        # no need to shuffle/sort for inference
+-        data_iter = data.BucketIterator(
+-            repeat=False,
+-            dataset=dataset,
+-            batch_size=batch_size,
+-            batch_size_fn=batch_size_fn,
+-            train=False,
+-            sort=False,
+-        )
+-
+-    return data_iter
++    vocab=None,
++):
++    """Return a re-iterable PyTorch-native batch iterator."""
++
++    return SignDataIterator(
++        dataset=dataset,
++        batch_size=batch_size,
++        batch_type=batch_type,
++        train=train,
++        shuffle=shuffle,
++        vocab=vocab,
++    )
+diff --git a/main/dataset.py b/main/dataset.py
+index efbbfa0..1c63eb6 100644
+--- a/main/dataset.py
++++ b/main/dataset.py
+@@ -1,21 +1,21 @@
+ # coding: utf-8
+-"""
+-Data module
+-"""
++"""TorchText-independent dataset utilities for SignThought."""
++
+ import glob
+ import os
+-from typing import Tuple
++import random
++from types import SimpleNamespace
+ 
+ import torch
+-from torchtext import data
+-from torchtext.data import Field, RawField
+ 
+ 
+ _FEATURE_CACHE_DEVICE = None
+ 
+ 
+ def feature_cache_device():
++    """Return the device used to cache pre-extracted features."""
+     global _FEATURE_CACHE_DEVICE
++
+     if _FEATURE_CACHE_DEVICE is None:
+         if torch.cuda.is_available():
+             device_index = torch.cuda.current_device()
+@@ -30,15 +30,20 @@ def feature_cache_device():
+             )
+         else:
+             _FEATURE_CACHE_DEVICE = torch.device("cpu")
+-            print("[Data] Feature cache device: cpu (CUDA unavailable)", flush=True)
++            print(
++                "[Data] Feature cache device: cpu (CUDA unavailable)",
++                flush=True,
++            )
++
+     return _FEATURE_CACHE_DEVICE
+ 
+ 
+ def load_split_dir(dirname):
++    """Load pre-extracted samples from a directory of .pt files."""
+     if not os.path.isdir(dirname):
+         raise ValueError(
+             "Expected a directory containing per-video .pt files. "
+-            "Legacy .train/.dev/.test split files are no longer supported: "
++            "Legacy .train/.dev/.test split files are not supported: "
+             f"{dirname}"
+         )
+ 
+@@ -48,142 +53,176 @@ def load_split_dir(dirname):
+ 
+     samples = []
+     cache_device = feature_cache_device()
++
+     for sample_file in sample_files:
+-        sample = torch.load(sample_file, map_location=cache_device)
++        sample = torch.load(sample_file, map_location="cpu", weights_only=True)
+         missing = {"name", "text"} - set(sample)
+         if missing:
+             raise ValueError(f"{sample_file} is missing required fields: {missing}")
+         samples.append(sample)
++
+     return samples
+ 
+ 
+-class SignTranslationDataset(data.Dataset):
+-    """Defines a dataset for machine translation."""
++class _BaseSignDataset:
++    """Small dataset abstraction replacing the legacy TorchText Dataset."""
+ 
+-    @staticmethod
+-    def sort_key(ex):
+-        return data.interleave_keys(len(ex.sgn), len(ex.txt))
++    feature_key = "sign"
++    merge_dim = 1
++    include_signer = True
+ 
+     def __init__(
+         self,
+-        path: str,
+-        fields: Tuple[RawField, RawField, Field, Field],
+-        **kwargs
++        path,
++        level="word",
++        txt_lowercase=False,
++        filter_pred=None,
++        **kwargs,
+     ):
+-        """Create a SignTranslationDataset given paths and fields.
+-
+-        Arguments:
+-            path: Common prefix of paths to the data files for both languages.
+-            exts: A tuple containing the extension to path for each language.
+-            fields: A tuple containing the fields that will be used for data
+-                in each language.
+-            Remaining keyword arguments: Passed to the constructor of
+-                data.Dataset.
+-        """
+-        if not isinstance(fields[0], (tuple, list)):
+-            fields = [
+-                ("sequence", fields[0]),
+-                ("signer", fields[1]),
+-                ("sgn", fields[2]),
+-                ("txt", fields[3]),
+-            ]
+-
+-        if not isinstance(path, list):
+-            path = [path]
+-
++        # Accept the former fields argument during migration, but no longer
++        # depend on TorchText Field objects.
++        kwargs.pop("fields", None)
++        if kwargs:
++            unexpected = ", ".join(sorted(kwargs))
++            raise TypeError(f"Unexpected dataset arguments: {unexpected}")
++
++        paths = path if isinstance(path, (list, tuple)) else [path]
+         samples = {}
+-        for split_dir in path:
+-            tmp = load_split_dir(split_dir)
+-            for s in tmp:
+-                seq_id = s["name"]
++
++        for split_dir in paths:
++            for sample in load_split_dir(split_dir):
++                seq_id = sample["name"]
++                feature_key = self.feature_key
++
++                if feature_key not in sample:
++                    raise ValueError(
++                        f"Sample {seq_id!r} is missing feature field "
++                        f"{feature_key!r}"
++                    )
++
+                 if seq_id in samples:
+-                    assert samples[seq_id]["name"] == s["name"]
+-                    assert samples[seq_id]["signer"] == s["signer"]
+-                    assert samples[seq_id]["text"] == s["text"]
+-                    samples[seq_id]["sign"] = torch.cat(
+-                        [samples[seq_id]["sign"], s["sign"]], axis=1
++                    existing = samples[seq_id]
++                    assert existing["name"] == sample["name"]
++                    assert existing["text"] == sample["text"]
++
++                    if self.include_signer:
++                        assert existing["signer"] == sample["signer"]
++
++                    existing[feature_key] = torch.cat(
++                        [existing[feature_key], sample[feature_key]],
++                        dim=self.merge_dim,
+                     )
+                 else:
+-                    samples[seq_id] = {
+-                        "name": s["name"],
+-                        "signer": s["signer"],
+-                        "text": s["text"],
+-                        "sign": s["sign"],
++                    entry = {
++                        "name": sample["name"],
++                        "text": sample["text"],
++                        feature_key: sample[feature_key],
+                     }
++                    if self.include_signer:
++                        entry["signer"] = sample["signer"]
++                    samples[seq_id] = entry
+ 
+         examples = []
+-        for s in samples:
+-            sample = samples[s]
+-            examples.append(
+-                data.Example.fromlist(
+-                    [
+-                        sample["name"],
+-                        sample["signer"],
+-                        # This is for numerical stability
+-                        sample["sign"] + 1e-8,
+-                        sample["text"].strip(),
+-                    ],
+-                    fields,
+-                )
++        for sample in samples.values():
++            text = sample["text"].strip()
++            if txt_lowercase:
++                text = text.lower()
++
++            tokens = list(text) if level == "char" else text.split()
++            features = sample[self.feature_key] + 1e-8
++
++            example = SimpleNamespace(
++                sequence=sample["name"],
++                sgn=[ft.squeeze(0) for ft in torch.split(features, 1, dim=0)],
++                txt=tokens,
+             )
+-        super().__init__(examples, fields, **kwargs)
+ 
++            # Preserve the former signer's raw-field behavior.
++            if self.include_signer:
++                example.signer = sample["signer"]
++
++            # Keep the complete 3D keypoint tensor available for callers that
++            # use the 3D dataset variant.
++            if not self.include_signer:
++                example.keypoint = features
++
++            examples.append(example)
++
++        if filter_pred is not None:
++            examples = [example for example in examples if filter_pred(example)]
++
++        self.examples = examples
++
++    @classmethod
++    def _from_examples(cls, examples):
++        """Create a subset without reloading or reprocessing its samples."""
++        dataset = cls.__new__(cls)
++        dataset.examples = list(examples)
++        return dataset
++
++    @property
++    def sequence(self):
++        """Sequence identifiers in the dataset's current order."""
++        return [example.sequence for example in self.examples]
+ 
+-class SignTranslationDataset3D(data.Dataset):
+-    """Defines a dataset for machine translation based on 3D keypoint data."""
++    @property
++    def txt(self):
++        """Reference text tokens in the dataset's current order."""
++        return [example.txt for example in self.examples]
++
++    def __len__(self):
++        return len(self.examples)
++
++    def __getitem__(self, index):
++        return self.examples[index]
++
++    def __iter__(self):
++        return iter(self.examples)
+ 
+     @staticmethod
+-    def sort_key(ex):
+-        return data.interleave_keys(len(ex.sgn), len(ex.txt))
++    def sort_key(example):
++        return (len(example.sgn), len(example.txt))
+ 
+-    def __init__(
+-        self,
+-        path: str,
+-        fields: Tuple[RawField, Field, Field],
+-        **kwargs
+-    ):
++    def split(self, split_ratio=0.7, random_state=None):
++        """Randomly split the dataset, returning two dataset objects."""
++        if isinstance(split_ratio, (int, float)):
++            ratios = [float(split_ratio), 1.0 - float(split_ratio)]
++        else:
++            ratios = list(split_ratio)
+ 
+-        if not isinstance(fields[0], (tuple, list)):
+-            fields = [
+-                ("name", fields[0]),   # Name of the sample
+-                ("sgn", fields[1]),    # Keypoint data
+-                ("txt", fields[2]),    # Text
+-            ]
++        if len(ratios) != 2 or any(ratio < 0 for ratio in ratios):
++            raise ValueError("split_ratio must contain two non-negative ratios")
+ 
+-        if not isinstance(path, list):
+-            path = [path]
++        total = sum(ratios)
++        if total <= 0:
++            raise ValueError("split_ratio must have a positive sum")
+ 
+-        samples = {}
+-        for split_dir in path:
+-            tmp = load_split_dir(split_dir)
+-            for s in tmp:
+-                seq_id = s["name"]
+-                if seq_id in samples:
+-                    assert samples[seq_id]["name"] == s["name"]
+-                    assert samples[seq_id]["text"] == s["text"]
+-                    # Concatenate keypoint data along the num_frames axis (0)
+-                    samples[seq_id]["keypoint"] = torch.cat(
+-                        [samples[seq_id]["keypoint"], s["keypoint"]], axis=0
+-                    )
+-                else:
+-                    samples[seq_id] = {
+-                        "name": s["name"],
+-                        "text": s["text"],
+-                        "keypoint": s["keypoint"],  # Store 3D keypoint data
+-                    }
++        first_size = int(round(len(self) * ratios[0] / total))
++        first_size = min(max(first_size, 0), len(self))
+ 
+-        examples = []
+-        for s in samples:
+-            sample = samples[s]
+-            examples.append(
+-                data.Example.fromlist(
+-                    [
+-                        sample["name"],
+-                        # Adding small value for numerical stability
+-                        sample["keypoint"] + 1e-8,  # Keypoint data (num_frames, 133, 3)
+-                        sample["text"].strip(),
+-                    ],
+-                    fields,
+-                )
+-            )
+-        super().__init__(examples, fields, **kwargs)
++        indices = list(range(len(self)))
++        rng = random.Random()
++        if random_state is not None:
++            rng.setstate(random_state)
++        rng.shuffle(indices)
++
++        first = [self.examples[i] for i in indices[:first_size]]
++        second = [self.examples[i] for i in indices[first_size:]]
++
++        return self._from_examples(first), self._from_examples(second)
++
++
++class SignTranslationDataset(_BaseSignDataset):
++    """Dataset for sign features paired with spoken-language text."""
++
++    feature_key = "sign"
++    merge_dim = 1
++    include_signer = True
++
++
++class SignTranslationDataset3D(_BaseSignDataset):
++    """Dataset variant for 3D keypoint data."""
++
++    feature_key = "keypoint"
++    merge_dim = 0
++    include_signer = False
+diff --git a/main/helpers.py b/main/helpers.py
+index 97f02d6..aef5180 100644
+--- a/main/helpers.py
++++ b/main/helpers.py
+@@ -19,7 +19,7 @@ from datetime import datetime
+ 
+ import torch
+ from torch import nn, Tensor
+-from torchtext.data import Dataset
++from typing import Any as Dataset
+ import yaml
+ from main.vocabulary import TextVocabulary
+ 
+@@ -38,7 +38,7 @@ _FIXED_TRAINING_CONFIG = {
+     "reset_best_ckpt": False,
+     "reset_scheduler": False,
+     "reset_optimizer": False,
+-    "overwrite": True,
++    "overwrite": False,
+     "shuffle": True,
+     "use_cuda": True,
+     "translation_max_output_length": 30,
+diff --git a/main/prediction.py b/main/prediction.py
+index 676104c..a9de736 100644
+--- a/main/prediction.py
++++ b/main/prediction.py
+@@ -10,7 +10,7 @@ import time
+ import torch.nn as nn
+ 
+ from typing import List, Dict
+-from torchtext.data import Dataset
++from typing import Any as Dataset
+ from main.loss import XentLoss
+ from main.helpers import (
+     bpe_postprocess,
+@@ -41,6 +41,7 @@ def validate_on_data(
+     translation_max_output_length: int,
+     level: str,
+     txt_pad_index: int,
++    txt_vocab,
+     translation_beam_size: int = 7,
+     translation_beam_alpha: int = 4,
+     batch_type: str = "sentence",
+@@ -84,6 +85,7 @@ def validate_on_data(
+         batch_type=batch_type,
+         shuffle=False,
+         train=False,
++        vocab=txt_vocab,
+     )
+ 
+     # disable dropout
+@@ -311,6 +313,7 @@ def test(
+                 translation_loss_weight=1,
+                 translation_max_output_length=translation_max_output_length,
+                 txt_pad_index=txt_vocab.stoi[PAD_TOKEN],
++                txt_vocab=txt_vocab,
+                 translation_beam_size=tbw,
+                 translation_beam_alpha=ta,
+                 frame_subsampling_ratio=frame_subsampling_ratio,
+@@ -385,6 +388,7 @@ def test(
+         if isinstance(cfg["data"]["feature_size"], list)
+         else cfg["data"]["feature_size"],
+         txt_pad_index=txt_vocab.stoi[PAD_TOKEN],
++        txt_vocab=txt_vocab,
+         translation_loss_function=translation_loss_function,
+         translation_loss_weight=1,
+         translation_max_output_length=translation_max_output_length,
+diff --git a/main/training.py b/main/training.py
+index 11c95b4..d2678a1 100644
+--- a/main/training.py
++++ b/main/training.py
+@@ -31,7 +31,7 @@ from main.prediction import test
+ from main.metrics import wer_single
+ from torch import Tensor
+ from torch.utils.tensorboard import SummaryWriter
+-from torchtext.data import Dataset
++from typing import Any as Dataset
+ from typing import List, Dict
+ 
+ # optional wandb support
+@@ -343,13 +343,14 @@ class TrainManager:
+         if self.use_cuda:
+             self.model.cuda()
+ 
+-    def train_and_validate(self, train_data: Dataset, valid_data: Dataset) -> None:
++    def train_and_validate(self, train_data: Dataset, valid_data: Dataset, txt_vocab) -> None:
+         train_iter = make_data_iter(
+             train_data,
+             batch_size=self.batch_size,
+             batch_type=self.batch_type,
+             train=True,
+             shuffle=self.shuffle,
++            vocab=txt_vocab,
+         )
+         epoch_no = None
+         for epoch_no in range(self.epochs):
+@@ -402,7 +403,7 @@ class TrainManager:
+ 
+                 if (
+                     self.scheduler is not None
+-                    and self.scheduler_step_at == "step"
++                    and self.scheduler_step_at in ("step", "step_and_validation")
+                     and update
+                 ):
+                     self.scheduler.step()
+@@ -438,6 +439,7 @@ class TrainManager:
+                         dataset_version=self.dataset_version,
+                         sgn_dim=self.feature_size,
+                         txt_pad_index=self.txt_pad_index,
++                        txt_vocab=txt_vocab,
+                         translation_loss_function=self.translation_loss_function,
+                         translation_max_output_length=self.translation_max_output_length,
+                         level=self.level,
+@@ -520,7 +522,7 @@ class TrainManager:
+ 
+                     if (
+                         self.scheduler is not None
+-                        and self.scheduler_step_at == "validation"
++                        and self.scheduler_step_at in ("validation", "step_and_validation")
+                     ):
+                         prev_lr = self.scheduler.optimizer.param_groups[0]["lr"]
+                         self.scheduler.step(ckpt_score)
+@@ -583,7 +585,7 @@ class TrainManager:
+             if self.stop:
+                 if (
+                     self.scheduler is not None
+-                    and self.scheduler_step_at == "validation"
++                    and self.scheduler_step_at in ("validation", "step_and_validation")
+                     and self.last_best_lr != prev_lr
+                 ):
+                     self.logger.info(
+@@ -815,7 +817,7 @@ def train(cfg_file: str) -> None:
+     txt_vocab.to_file(txt_vocab_file)
+ 
+     # train the model
+-    trainer.train_and_validate(train_data=train_data, valid_data=dev_data)
++    trainer.train_and_validate(train_data=train_data, valid_data=dev_data, txt_vocab=txt_vocab)
+     try:
+         if getattr(trainer, "use_wandb", False):
+             wandb.finish()
+diff --git a/main/vocabulary.py b/main/vocabulary.py
+index f2b7395..aad89f2 100644
+--- a/main/vocabulary.py
++++ b/main/vocabulary.py
+@@ -2,8 +2,7 @@
+ import numpy as np
+ 
+ from collections import defaultdict, Counter
+-from typing import List
+-from torchtext.data import Dataset
++from typing import Iterable, List
+ 
+ UNK_TOKEN = "<unk>"
+ PAD_TOKEN = "<pad>"
+@@ -155,7 +154,7 @@ def sort_and_cut(counter: Counter, limit: int):
+ 
+ 
+ def build_vocab(
+-    field: str, max_size: int, min_freq: int, dataset: Dataset, vocab_file: str = None
++    field: str, max_size: int, min_freq: int, dataset: Iterable, vocab_file: str = None
+ ) -> Vocabulary:
+     """
+     Builds vocabulary for a torchtext `field` from given`dataset` or

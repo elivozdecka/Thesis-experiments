@@ -1,0 +1,141 @@
+{
+  "dataset": "PHOENIX2014T/train",
+  "eligible_training_examples": 7095,
+  "max_sent_length": 400,
+  "level": "word",
+  "txt_lowercase": true,
+  "subset_selection_seeds": [
+    42,
+    123,
+    1234
+  ],
+  "percentages": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    60,
+    70,
+    80,
+    90
+  ],
+  "selection_design": "independent nested subsets per seed",
+  "rounding": "Python round() to nearest integer",
+  "subsets": {
+    "42": {
+      "10": {
+        "count": 710,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_10pct.txt"
+      },
+      "20": {
+        "count": 1419,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_20pct.txt"
+      },
+      "30": {
+        "count": 2128,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_30pct.txt"
+      },
+      "40": {
+        "count": 2838,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_40pct.txt"
+      },
+      "50": {
+        "count": 3548,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_50pct.txt"
+      },
+      "60": {
+        "count": 4257,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_60pct.txt"
+      },
+      "70": {
+        "count": 4966,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_70pct.txt"
+      },
+      "80": {
+        "count": 5676,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_80pct.txt"
+      },
+      "90": {
+        "count": 6386,
+        "manifest": "experiment_results/low_resource_subsets/seed_42/train_90pct.txt"
+      }
+    },
+    "123": {
+      "10": {
+        "count": 710,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_10pct.txt"
+      },
+      "20": {
+        "count": 1419,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_20pct.txt"
+      },
+      "30": {
+        "count": 2128,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_30pct.txt"
+      },
+      "40": {
+        "count": 2838,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_40pct.txt"
+      },
+      "50": {
+        "count": 3548,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_50pct.txt"
+      },
+      "60": {
+        "count": 4257,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_60pct.txt"
+      },
+      "70": {
+        "count": 4966,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_70pct.txt"
+      },
+      "80": {
+        "count": 5676,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_80pct.txt"
+      },
+      "90": {
+        "count": 6386,
+        "manifest": "experiment_results/low_resource_subsets/seed_123/train_90pct.txt"
+      }
+    },
+    "1234": {
+      "10": {
+        "count": 710,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_10pct.txt"
+      },
+      "20": {
+        "count": 1419,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_20pct.txt"
+      },
+      "30": {
+        "count": 2128,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_30pct.txt"
+      },
+      "40": {
+        "count": 2838,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_40pct.txt"
+      },
+      "50": {
+        "count": 3548,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_50pct.txt"
+      },
+      "60": {
+        "count": 4257,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_60pct.txt"
+      },
+      "70": {
+        "count": 4966,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_70pct.txt"
+      },
+      "80": {
+        "count": 5676,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_80pct.txt"
+      },
+      "90": {
+        "count": 6386,
+        "manifest": "experiment_results/low_resource_subsets/seed_1234/train_90pct.txt"
+      }
+    }
+  }
+}
